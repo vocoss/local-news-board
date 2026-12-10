@@ -177,4 +177,15 @@ describe('Local News Board API', () => {
     assert.equal(unvoteRes.data.voted, false);
     assert.equal(unvoteRes.data.upvotes_count, 0);
   });
+
+  it('serves frontend static files (index.html and styles.css)', async () => {
+    const htmlRes = await api('/');
+    assert.equal(htmlRes.status, 200);
+    assert.match(htmlRes.headers['Content-Type'], /text\/html/);
+    assert.match(htmlRes.data, /동네뉴스/);
+
+    const cssRes = await api('/styles.css');
+    assert.equal(cssRes.status, 200);
+    assert.match(cssRes.headers['Content-Type'], /text\/css/);
+  });
 });
