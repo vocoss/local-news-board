@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>동네뉴스 — 우리 지역 소식 게시판</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand-group">
+        <a href="/" class="brand" id="brandLink">
+          <span class="brand-dot"></span>
+          <span>동네뉴스</span>
+        </a>
+        <select id="regionSelect" class="region-select" aria-label="지역 선택">
+          <option value="all">전체 지역</option>
+        </select>
+      </div>
+
+      <div class="search-box">
+        <input
+          type="search"
+          id="searchInput"
+          placeholder="우리 동네 뉴스 검색..."
+          aria-label="뉴스 검색"
+        />
+      </div>
+
+      <div class="user-actions" id="userActions">
+        <!-- JS로 렌더링 -->
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-layout">
+    <section class="feed-column">
+      <div class="filter-bar">
+        <div class="category-chips" id="categoryChips"></div>
+        <div class="sort-tabs" id="sortTabs">
+          <button class="sort-btn active" data-sort="hot">인기순</button>
+          <button class="sort-btn" data-sort="latest">최신순</button>
+          <button class="sort-btn" data-sort="top">점수순</button>
+        </div>
+      </div>
+
+      <div id="feedNotice" class="feed-notice hidden"></div>
+
+      <div id="postList" class="post-list">
+        <div class="loading-state">지역 뉴스를 불러오는 중...</div>
+      </div>
+    </section>
+
+    <aside class="sidebar-column">
+      <div class="side-card">
+        <h3 class="side-title">지역 기여 랭킹</h3>
+        <p class="side-subtitle" id="leaderboardRegionLabel">전체 지역 TOP 기여자</p>
+        <ol class="leaderboard-list" id="leaderboardList"></ol>
+      </div>
+
+      <div class="side-card">
+        <h3 class="side-title">점수 및 등급 체계</h3>
+        <ul class="score-guide">
+          <li><span>뉴스 발행</span><strong>+15점</strong></li>
+          <li><span>내 뉴스 추천 받음</span><strong>+5점</strong></li>
+          <li><span>이웃 뉴스 댓글</span><strong>+2점</strong></li>
+          <li><span>이웃 뉴스 추천</span><strong>+1점</strong></li>
+        </ul>
+        <div class="rank-guide">
+          <span class="rank-pill badge-seedling">새싹 이웃 0+</span>
+          <span class="rank-pill badge-correspondent">동네 통신원 50+</span>
+          <span class="rank-pill badge-reporter">지역 리포터 150+</span>
+          <span class="rank-pill badge-editor">편집장 400+</span>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- 모달 백드롭 -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div id="modalContent" class="modal-box" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
