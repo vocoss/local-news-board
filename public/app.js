@@ -3,11 +3,12 @@ const state = {
   user: null,
   regions: [],
   categories: [],
+  ranks: [],
   selectedRegion: 'all',
   selectedCategory: 'all',
   selectedSort: 'hot',
   searchQuery: '',
-  viewMode: 'feed', // 'feed' | 'drafts'
+  viewMode: 'feed', // 'feed' | 'drafts' | 'hidden'
   posts: [],
 };
 
@@ -21,6 +22,7 @@ const el = {
   postList: document.getElementById('postList'),
   leaderboardList: document.getElementById('leaderboardList'),
   leaderboardRegionLabel: document.getElementById('leaderboardRegionLabel'),
+  rankGuideList: document.getElementById('rankGuideList'),
   modalBackdrop: document.getElementById('modalBackdrop'),
   modalContent: document.getElementById('modalContent'),
   toast: document.getElementById('toast'),
@@ -75,9 +77,11 @@ async function init() {
   const meta = await api('/api/regions');
   state.regions = meta.regions;
   state.categories = meta.categories;
+  state.ranks = meta.ranks || [];
 
   renderRegionOptions();
   renderCategoryChips();
+  renderRankGuide();
 
   if (state.token) {
     try {
@@ -111,6 +115,24 @@ function renderCategoryChips() {
     .map(
       (c) =>
         `<button class="chip ${state.selectedCategory === c.id ? 'active' : ''}" data-cat="${escapeHtml(c.id)}">${escapeHtml(c.label)}</button>`
+    )
+    .join('');
+}
+
+function renderRankGuide() {
+  if (!el.rankGuideList || !state.ranks.length) return;
+  const ordered = [...state.ranks].sort((a, b) => a.level - b.level);
+  el.rankGuideList.innerHTML = ordered
+    .map(
+      (r) => `
+      <div class="rank-guide-row">
+        <span>
+          <span class="rank-pill badge-${escapeHtml(r.badge)}">${r.level}단계 ${escapeHtml(r.name)}</span>
+          <small style="color:var(--text-muted)">(${r.minScore}+)</small>
+        </span>
+        <span>${r.dailyPostLimit}개/일${r.canModerate ? ' · 편집권' : ''}</span>
+      </div>
+    `
     )
     .join('');
 }
@@ -204,11 +226,16 @@ async function loadPosts() {
   });
   if (state.searchQuery) params.set('q', state.searchQuery);
   if (state.viewMode === 'drafts') params.set('status', 'draft');
+  if (state.viewMode === 'hidden') params.set('status', 'hidden');
 
-  if (state.viewMode === 'drafts') {
+  if (state.viewMode === 'drafts' || state.viewMode === 'hidden') {
     el.feedNotice.classList.remove('hidden');
+    const noticeText =
+      state.viewMode === 'drafts'
+        ? '임시저장(초안) 목록을 보고 있습니다. 발행 버튼을 누르면 동네 게시판에 공개됩니다.'
+        : '편집자 권한으로 내려진(숨김) 글 목록을 보고 있습니다.';
     el.feedNotice.innerHTML = `
-      <span>임시저장(초안) 목록을 보고 있습니다. 발행 버튼을 누르면 동네 게시판에 공개됩니다.</span>
+      <span>${noticeText}</span>
       <button class="btn btn-outline btn-sm" id="backToFeedBtn">공개 피드로 돌아가기</button>
     `;
     document.getElementById('backToFeedBtn').onclick = () => {
@@ -247,6 +274,7 @@ function renderPosts() {
             <span class="tag tag-region">${escapeHtml(p.region_name)}</span>
             <span class="tag tag-category">${escapeHtml(categoryLabel(p.category))}</span>
             ${p.status === 'draft' ? '<span class="tag tag-draft">임시저장</span>' : ''}
+            ${p.is_hidden ? '<span class="tag tag-draft" style="background:#fee2e2;color:#991b1b;">내려진 글</span>' : ''}
             <span>${escapeHtml(p.author_name)} (${escapeHtml(p.author_rank)})</span>
             <span>·</span>
             <span>${timeText}</span>
@@ -426,6 +454,10 @@ function openAuthModal(mode = 'register') {
 
 function openEditorModal(post = null) {
   const isEdit = Boolean(post);
+  const todayCount = state.user?.today_post_count ?? 0;
+  const dailyLimit = state.user?.daily_post_limit ?? 1;
+  const limitReached = !isEdit && todayCount >= dailyLimit;
+
   const defaultRegion = post?.region_id || state.user?.region_id || state.regions[0]?.id;
   const regionOptions = state.regions
     .map(
@@ -445,6 +477,14 @@ function openEditorModal(post = null) {
       <h2 class="modal-title">${isEdit ? '뉴스 수정' : '새 동네뉴스 작성'}</h2>
       <button class="btn btn-ghost btn-sm" id="closeModalBtn">닫기</button>
     </div>
+    ${
+      !isEdit && state.user
+        ? `<p class="side-subtitle" style="margin-bottom:12px;">
+            현재 계급: <strong>${escapeHtml(state.user.rank)}</strong> · 오늘 작성 현황: <strong>${todayCount} / ${dailyLimit}개</strong>
+            ${limitReached ? '<span style="color:var(--danger);font-weight:700;"> (오늘 작성 한도 도달)</span>' : ''}
+          </p>`
+        : ''
+    }
     <form id="editorForm">
       <div class="form-row">
         <div class="form-group">
@@ -473,8 +513,8 @@ function openEditorModal(post = null) {
         <input id="postSource" type="url" value="${escapeHtml(post?.source_url || '')}" placeholder="https://..." />
       </div>
       <div class="modal-actions">
-        <button type="button" class="btn btn-outline" id="saveDraftBtn">임시저장</button>
-        <button type="submit" class="btn btn-primary">발행하기 (+15점)</button>
+        <button type="button" class="btn btn-outline" id="saveDraftBtn" ${limitReached ? 'disabled' : ''}>임시저장</button>
+        <button type="submit" class="btn btn-primary" ${limitReached ? 'disabled' : ''}>발행하기 (+15점)</button>
       </div>
     </form>
   `);
@@ -540,6 +580,11 @@ async function openDetailModal(postId) {
         <span>·</span>
         <span class="score-pill">뉴스 점수 ${p.base_score}점</span>
       </div>
+      ${
+        p.is_hidden
+          ? `<div class="warning-box">이 글은 편집자에 의해 내려졌습니다. 사유: ${escapeHtml(p.moderation_reason || '운영 원칙 위반')}</div>`
+          : ''
+      }
       <div class="detail-body">${escapeHtml(p.content)}</div>
       ${
         p.source_url
@@ -549,7 +594,7 @@ async function openDetailModal(postId) {
       <div class="modal-actions" style="justify-content: space-between;">
         <div>
           ${
-            p.status === 'published'
+            p.status === 'published' && !p.is_hidden
               ? `<button class="vote-btn ${p.voted_by_me ? 'voted' : ''}" id="detailVoteBtn">▲ 추천 ${p.upvotes_count}</button>`
               : ''
           }
@@ -565,6 +610,28 @@ async function openDetailModal(postId) {
           }
         </div>
       </div>
+
+      ${
+        state.user?.can_moderate
+          ? `
+        <div class="moderation-bar">
+          <div class="moderation-bar-title">편집자 관리 권한 (${escapeHtml(state.user.rank)})</div>
+          <div class="moderation-actions">
+            ${
+              p.is_hidden
+                ? `<button class="btn btn-outline btn-sm" id="modRestoreBtn">글 복구하기</button>`
+                : `<button class="btn btn-danger btn-sm" id="modHideBtn">글 내리기</button>`
+            }
+            ${
+              !p.is_mine
+                ? `<button class="btn btn-outline btn-sm" id="modWarnBtn">작성자 경고 (-10점)</button>`
+                : ''
+            }
+          </div>
+        </div>
+      `
+          : ''
+      }
 
       ${
         p.status === 'published'
@@ -623,6 +690,60 @@ async function openDetailModal(postId) {
       };
     }
 
+    const modHideBtn = document.getElementById('modHideBtn');
+    if (modHideBtn) {
+      modHideBtn.onclick = async () => {
+        const reason = window.prompt('글을 내리는 사유를 입력하세요:');
+        if (!reason || reason.trim().length < 2) return;
+        try {
+          await api(`/api/posts/${p.id}/moderate`, {
+            method: 'POST',
+            body: { action: 'hide', reason: reason.trim() },
+          });
+          closeModal();
+          showToast('글이 내려졌습니다.');
+          await loadPosts();
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+    }
+
+    const modRestoreBtn = document.getElementById('modRestoreBtn');
+    if (modRestoreBtn) {
+      modRestoreBtn.onclick = async () => {
+        try {
+          await api(`/api/posts/${p.id}/moderate`, {
+            method: 'POST',
+            body: { action: 'restore' },
+          });
+          closeModal();
+          showToast('글이 복구되었습니다.');
+          await loadPosts();
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+    }
+
+    const modWarnBtn = document.getElementById('modWarnBtn');
+    if (modWarnBtn) {
+      modWarnBtn.onclick = async () => {
+        const reason = window.prompt('작성자에게 전달할 경고 사유를 입력하세요:');
+        if (!reason || reason.trim().length < 2) return;
+        try {
+          await api(`/api/posts/${p.id}/warn`, {
+            method: 'POST',
+            body: { reason: reason.trim() },
+          });
+          showToast('작성자에게 경고 조치(-10점)를 완료했습니다.');
+          await Promise.all([openDetailModal(p.id), loadPosts(), loadLeaderboard()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+    }
+
     const commentForm = document.getElementById('commentForm');
     if (commentForm) {
       commentForm.onsubmit = async (e) => {
@@ -652,25 +773,49 @@ async function openProfileModal() {
     const data = await api('/api/auth/me');
     const u = data.user;
     const events = data.scoreEvents || [];
+    const warnings = data.warnings || [];
 
     openModal(`
       <div class="modal-header">
-        <h2 class="modal-title">내 활동 및 점수</h2>
+        <h2 class="modal-title">내 활동 및 계급 정보</h2>
         <button class="btn btn-ghost btn-sm" id="closeModalBtn">닫기</button>
       </div>
       <div class="side-card" style="margin-bottom:16px">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <div>
             <strong style="font-size:1.05rem">${escapeHtml(u.username)}</strong>
-            <span class="rank-pill badge-${escapeHtml(u.rank_badge)}">${escapeHtml(u.rank)}</span>
+            <span class="rank-pill badge-${escapeHtml(u.rank_badge)}">${u.rank_level}단계 ${escapeHtml(u.rank)}</span>
             <div class="side-subtitle" style="margin:4px 0 0">활동 지역: ${escapeHtml(u.region_name)}</div>
+            <div class="side-subtitle" style="margin:2px 0 0">오늘 글 작성: <strong>${u.today_post_count ?? 0} / ${u.daily_post_limit}개</strong> · ${escapeHtml(u.permissions_label)}</div>
           </div>
           <div style="font-size:1.3rem; font-weight:800; color:var(--primary)">${u.score}점</div>
         </div>
       </div>
       <div style="display:flex; gap:8px; margin-bottom:16px;">
         <button class="btn btn-outline btn-sm" id="viewDraftsBtn">내 임시저장(초안) 보기</button>
+        ${u.can_moderate ? `<button class="btn btn-outline btn-sm" id="viewHiddenBtn">내려진 글 관리</button>` : ''}
       </div>
+      ${
+        warnings.length
+          ? `
+        <h4 style="margin:0 0 8px; color:var(--danger)">받은 경고 내역 (${warnings.length}건)</h4>
+        <div style="margin-bottom:14px;">
+          ${warnings
+            .map(
+              (w) => `
+            <div class="warning-box">
+              <strong>${escapeHtml(w.reason)}</strong>
+              <div style="font-size:0.78rem; margin-top:2px;">
+                조치: ${escapeHtml(w.moderator_name || '편집자')}${w.post_title ? ` · 대상 글: ${escapeHtml(w.post_title)}` : ''}
+              </div>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `
+          : ''
+      }
       <h4 style="margin:0 0 8px">최근 점수 기록</h4>
       <div style="max-height:220px; overflow-y:auto;">
         ${
@@ -696,6 +841,14 @@ async function openProfileModal() {
       state.viewMode = 'drafts';
       loadPosts();
     };
+    const viewHiddenBtn = document.getElementById('viewHiddenBtn');
+    if (viewHiddenBtn) {
+      viewHiddenBtn.onclick = () => {
+        closeModal();
+        state.viewMode = 'hidden';
+        loadPosts();
+      };
+    }
   } catch (err) {
     showToast(err.message);
   }
