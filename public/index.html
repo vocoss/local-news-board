@@ -38,10 +38,19 @@
     <section class="feed-column">
       <div class="filter-bar">
         <div class="category-chips" id="categoryChips"></div>
-        <div class="sort-tabs" id="sortTabs">
-          <button class="sort-btn active" data-sort="hot">인기순</button>
-          <button class="sort-btn" data-sort="latest">최신순</button>
-          <button class="sort-btn" data-sort="top">점수순</button>
+        <div class="filter-controls">
+          <select id="verifyFilter" class="verify-select" aria-label="검증 상태 필터">
+            <option value="all">검증 전체</option>
+            <option value="verified">확인됨</option>
+            <option value="checking">확인중</option>
+            <option value="unverified">미확인</option>
+            <option value="misinfo">잘못된 정보</option>
+          </select>
+          <div class="sort-tabs" id="sortTabs">
+            <button class="sort-btn active" data-sort="hot">인기순</button>
+            <button class="sort-btn" data-sort="latest">최신순</button>
+            <button class="sort-btn" data-sort="top">점수순</button>
+          </div>
         </div>
       </div>
 

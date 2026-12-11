@@ -6,6 +6,7 @@ const state = {
   ranks: [],
   selectedRegion: 'all',
   selectedCategory: 'all',
+  selectedVerify: 'all',
   selectedSort: 'hot',
   searchQuery: '',
   viewMode: 'feed', // 'feed' | 'drafts' | 'hidden'
@@ -17,6 +18,7 @@ const el = {
   searchInput: document.getElementById('searchInput'),
   userActions: document.getElementById('userActions'),
   categoryChips: document.getElementById('categoryChips'),
+  verifyFilter: document.getElementById('verifyFilter'),
   sortTabs: document.getElementById('sortTabs'),
   feedNotice: document.getElementById('feedNotice'),
   postList: document.getElementById('postList'),
@@ -203,6 +205,13 @@ function bindEvents() {
     loadPosts();
   };
 
+  if (el.verifyFilter) {
+    el.verifyFilter.onchange = () => {
+      state.selectedVerify = el.verifyFilter.value;
+      loadPosts();
+    };
+  }
+
   el.sortTabs.onclick = (e) => {
     const btn = e.target.closest('[data-sort]');
     if (!btn) return;
@@ -222,6 +231,7 @@ async function loadPosts() {
   const params = new URLSearchParams({
     region_id: state.selectedRegion,
     category: state.selectedCategory,
+    verification_status: state.selectedVerify,
     sort: state.selectedSort,
   });
   if (state.searchQuery) params.set('q', state.searchQuery);
@@ -255,6 +265,17 @@ async function loadPosts() {
   }
 }
 
+function verificationBadgeHtml(status, label) {
+  const icons = {
+    verified: '✓',
+    checking: '◔',
+    unverified: '•',
+    misinfo: '✕',
+  };
+  const icon = icons[status] || '•';
+  return `<span class="vbadge vbadge-${escapeHtml(status || 'unverified')}">${icon} ${escapeHtml(label || '미확인')}</span>`;
+}
+
 function renderPosts() {
   if (!state.posts.length) {
     el.postList.innerHTML = `
@@ -273,6 +294,7 @@ function renderPosts() {
           <div class="post-meta">
             <span class="tag tag-region">${escapeHtml(p.region_name)}</span>
             <span class="tag tag-category">${escapeHtml(categoryLabel(p.category))}</span>
+            ${verificationBadgeHtml(p.verification_status, p.verification_label)}
             ${p.status === 'draft' ? '<span class="tag tag-draft">임시저장</span>' : ''}
             ${p.is_hidden ? '<span class="tag tag-draft" style="background:#fee2e2;color:#991b1b;">내려진 글</span>' : ''}
             <span>${escapeHtml(p.author_name)} (${escapeHtml(p.author_rank)})</span>
@@ -566,6 +588,7 @@ async function openDetailModal(postId) {
         <div class="post-meta" style="margin:0">
           <span class="tag tag-region">${escapeHtml(p.region_name)}</span>
           <span class="tag tag-category">${escapeHtml(categoryLabel(p.category))}</span>
+          ${verificationBadgeHtml(p.verification_status, p.verification_label)}
           ${p.status === 'draft' ? '<span class="tag tag-draft">임시저장</span>' : ''}
         </div>
         <button class="btn btn-ghost btn-sm" id="closeModalBtn">닫기</button>
@@ -585,7 +608,30 @@ async function openDetailModal(postId) {
           ? `<div class="warning-box">이 글은 편집자에 의해 내려졌습니다. 사유: ${escapeHtml(p.moderation_reason || '운영 원칙 위반')}</div>`
           : ''
       }
+      ${
+        p.verification_note && p.verification_status !== 'unverified'
+          ? `<div class="verify-note-box verify-note-${escapeHtml(p.verification_status)}">
+              <strong>[${escapeHtml(p.verification_label)}]</strong> ${escapeHtml(p.verification_note)}
+            </div>`
+          : ''
+      }
       <div class="detail-body">${escapeHtml(p.content)}</div>
+      ${
+        p.score_breakdown
+          ? `
+        <div class="score-breakdown-box">
+          <strong>뉴스 점수 산출 내역 (총 ${p.base_score}점)</strong>
+          <div class="score-breakdown-items">
+            <span>추천 +${p.score_breakdown.upvoteScore}</span>
+            <span>댓글 +${p.score_breakdown.commentScore}</span>
+            <span>조회 +${p.score_breakdown.viewScore}</span>
+            <span>출처 +${p.score_breakdown.sourceBonus}</span>
+            <span>검증(${escapeHtml(p.score_breakdown.verificationLabel)}) ${p.score_breakdown.verificationBonus ? `+${p.score_breakdown.verificationBonus}` : ''} ×${p.score_breakdown.verificationMultiplier}</span>
+          </div>
+        </div>
+      `
+          : ''
+      }
       ${
         p.source_url
           ? `<p class="side-subtitle">출처: <a href="${escapeHtml(p.source_url)}" target="_blank" rel="noopener">${escapeHtml(p.source_url)}</a></p>`
@@ -616,6 +662,12 @@ async function openDetailModal(postId) {
           ? `
         <div class="moderation-bar">
           <div class="moderation-bar-title">편집자 관리 권한 (${escapeHtml(state.user.rank)})</div>
+          <div class="moderation-actions">
+            <button class="btn btn-outline btn-sm" data-verify="verified">✓ 확인됨</button>
+            <button class="btn btn-outline btn-sm" data-verify="checking">◔ 확인중</button>
+            <button class="btn btn-outline btn-sm" data-verify="unverified">• 미확인</button>
+            <button class="btn btn-danger btn-sm" data-verify="misinfo">✕ 잘못된 정보</button>
+          </div>
           <div class="moderation-actions">
             ${
               p.is_hidden
@@ -737,6 +789,25 @@ async function openDetailModal(postId) {
             body: { reason: reason.trim() },
           });
           showToast('작성자에게 경고 조치(-10점)를 완료했습니다.');
+          await Promise.all([openDetailModal(p.id), loadPosts(), loadLeaderboard()]);
+        } catch (err) {
+          showToast(err.message);
+        }
+      };
+    }
+
+    for (const vBtn of el.modalContent.querySelectorAll('[data-verify]')) {
+      vBtn.onclick = async () => {
+        const nextStatus = vBtn.dataset.verify;
+        const note = window.prompt('검증 메모를 입력하세요 (선택):', p.verification_note || '');
+        if (note === null) return;
+        try {
+          await api(`/api/posts/${p.id}/verify`, {
+            method: 'POST',
+            body: { status: nextStatus, note: note.trim() },
+          });
+          showToast('뉴스 검증 상태가 변경되었습니다.');
+          await refreshMeSilently();
           await Promise.all([openDetailModal(p.id), loadPosts(), loadLeaderboard()]);
         } catch (err) {
           showToast(err.message);

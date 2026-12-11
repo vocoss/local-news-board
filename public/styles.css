@@ -506,6 +506,95 @@ body {
   margin-bottom: 8px;
 }
 
+.filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.verify-select {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vbadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.vbadge-verified {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.vbadge-checking {
+  background: #fef9c3;
+  color: #854d0e;
+}
+
+.vbadge-unverified {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.vbadge-misinfo {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.verify-note-box {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  margin: 10px 0;
+}
+
+.verify-note-verified {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+}
+
+.verify-note-checking {
+  background: #fefce8;
+  border: 1px solid #fef08a;
+  color: #854d0e;
+}
+
+.verify-note-misinfo {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+
+.score-breakdown-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: 12px 0;
+  font-size: 0.82rem;
+  color: #374151;
+}
+
+.score-breakdown-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
 /* Modals */
 .modal-backdrop {
   position: fixed;
