@@ -6,20 +6,47 @@ import {
   getUserRank,
 } from '../src/scoring.js';
 
-describe('Scoring & Rank System', () => {
-  it('assigns correct user ranks by score thresholds', () => {
-    assert.equal(getUserRank(0).name, '새싹 이웃');
-    assert.equal(getUserRank(49).name, '새싹 이웃');
-    assert.equal(getUserRank(50).name, '동네 통신원');
-    assert.equal(getUserRank(149).name, '동네 통신원');
-    assert.equal(getUserRank(150).name, '지역 리포터');
-    assert.equal(getUserRank(399).name, '지역 리포터');
-    assert.equal(getUserRank(400).name, '우리동네 편집장');
+describe('Scoring & 6-Tier Rank System', () => {
+  it('assigns correct 6-tier user ranks, daily limits, and moderation permissions', () => {
+    const r1 = getUserRank(0);
+    assert.equal(r1.name, '새싹 이웃');
+    assert.equal(r1.level, 1);
+    assert.equal(r1.dailyPostLimit, 1);
+    assert.equal(r1.canModerate, false);
+
+    const r2 = getUserRank(30);
+    assert.equal(r2.name, '동네 주민');
+    assert.equal(r2.level, 2);
+    assert.equal(r2.dailyPostLimit, 2);
+    assert.equal(r2.canModerate, false);
+
+    const r3 = getUserRank(80);
+    assert.equal(r3.name, '골목 통신원');
+    assert.equal(r3.level, 3);
+    assert.equal(r3.dailyPostLimit, 4);
+    assert.equal(r3.canModerate, false);
+
+    const r4 = getUserRank(150);
+    assert.equal(r4.name, '지역 리포터');
+    assert.equal(r4.level, 4);
+    assert.equal(r4.dailyPostLimit, 6);
+    assert.equal(r4.canModerate, false);
+
+    const r5 = getUserRank(250);
+    assert.equal(r5.name, '수석 편집자');
+    assert.equal(r5.level, 5);
+    assert.equal(r5.dailyPostLimit, 8);
+    assert.equal(r5.canModerate, true);
+
+    const r6 = getUserRank(400);
+    assert.equal(r6.name, '우리동네 편집장');
+    assert.equal(r6.level, 6);
+    assert.equal(r6.dailyPostLimit, 10);
+    assert.equal(r6.canModerate, true);
   });
 
   it('calculates base score with view cap at 20', () => {
     const score = calculateBaseScore({ upvotes: 3, otherComments: 2, views: 200 });
-    // 3*10 + 2*3 + min(200*0.2, 20) = 30 + 6 + 20 = 56
     assert.equal(score, 56);
   });
 

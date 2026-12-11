@@ -188,4 +188,101 @@ describe('Local News Board API', () => {
     assert.equal(cssRes.status, 200);
     assert.match(cssRes.headers['Content-Type'], /text\/css/);
   });
+
+  it('enforces daily post limits by rank and allows editor moderation (hide + warn)', async () => {
+    // 1. 새싹 이웃 (0점 -> 하루 1개 제한)
+    const rookie = await api('/api/auth/register', {
+      method: 'POST',
+      body: { username: '새싹유저', password: 'pass1234', region_id: 'seoul-mapo' },
+    });
+    assert.equal(rookie.data.user.daily_post_limit, 1);
+    assert.equal(rookie.data.user.can_moderate, false);
+
+    const firstPost = await api('/api/posts', {
+      method: 'POST',
+      token: rookie.data.token,
+      body: {
+        title: '첫 번째 동네 소식',
+        content: '오늘 마포구 공원 정비 소식입니다.',
+        region_id: 'seoul-mapo',
+        category: 'local',
+        status: 'published',
+      },
+    });
+    assert.equal(firstPost.status, 201);
+    const targetPostId = firstPost.data.post.id;
+
+    // Second post on the same day should hit limit (429)
+    const secondPost = await api('/api/posts', {
+      method: 'POST',
+      token: rookie.data.token,
+      body: {
+        title: '두 번째 동네 소식',
+        content: '하루 제한 초과 테스트입니다.',
+        region_id: 'seoul-mapo',
+        category: 'local',
+        status: 'published',
+      },
+    });
+    assert.equal(secondPost.status, 429);
+
+    // Non-editor cannot moderate
+    const nonEditorHide = await api(`/api/posts/${targetPostId}/moderate`, {
+      method: 'POST',
+      token: rookie.data.token,
+      body: { action: 'hide', reason: '테스트 사유' },
+    });
+    assert.equal(nonEditorHide.status, 403);
+
+    // 2. 수석 편집자 (260점 -> 하루 8개 제한, 글 내리기/경고 권한 보유)
+    const editor = await api('/api/auth/register', {
+      method: 'POST',
+      body: { username: '수석편집자', password: 'pass1234', region_id: 'seoul-mapo' },
+    });
+    db.prepare('UPDATE users SET score = 260 WHERE id = ?').run(editor.data.user.id);
+
+    const editorMe = await api('/api/auth/me', { token: editor.data.token });
+    assert.equal(editorMe.data.user.rank, '수석 편집자');
+    assert.equal(editorMe.data.user.daily_post_limit, 8);
+    assert.equal(editorMe.data.user.can_moderate, true);
+
+    // Editor hides the post
+    const hideRes = await api(`/api/posts/${targetPostId}/moderate`, {
+      method: 'POST',
+      token: editor.data.token,
+      body: { action: 'hide', reason: '허위 사실 확인 필요' },
+    });
+    assert.equal(hideRes.status, 200);
+    assert.equal(hideRes.data.post.is_hidden, true);
+
+    // Hidden post is excluded from public feed
+    const publicFeed = await api('/api/posts?region_id=seoul-mapo');
+    assert.equal(
+      publicFeed.data.posts.some((p) => p.id === targetPostId),
+      false
+    );
+
+    // Editor warns the author (-10 points)
+    const warnRes = await api(`/api/posts/${targetPostId}/warn`, {
+      method: 'POST',
+      token: editor.data.token,
+      body: { reason: '출처 없는 루머 게시' },
+    });
+    assert.equal(warnRes.status, 201);
+    assert.equal(warnRes.data.warned, true);
+    assert.equal(warnRes.data.target_user_score, 5); // 15 - 10
+
+    const rookieMe = await api('/api/auth/me', { token: rookie.data.token });
+    assert.equal(rookieMe.data.warnings.length, 1);
+    assert.equal(rookieMe.data.warnings[0].reason, '출처 없는 루머 게시');
+
+    // Editor restores the post
+    const restoreRes = await api(`/api/posts/${targetPostId}/moderate`, {
+      method: 'POST',
+      token: editor.data.token,
+      body: { action: 'restore' },
+    });
+    assert.equal(restoreRes.status, 200);
+    assert.equal(restoreRes.data.post.is_hidden, false);
+  });
 });

@@ -5,10 +5,11 @@ import { fileURLToPath } from 'node:url';
 import {
   CATEGORIES,
   applyUserScore,
+  getTodayPostCount,
   recalculatePostMetrics,
 } from './db.js';
 import { hashPassword, signToken, verifyPassword, verifyToken } from './auth.js';
-import { calculateHotScore, getUserRank, SCORE_WEIGHTS } from './scoring.js';
+import { calculateHotScore, getUserRank, SCORE_WEIGHTS, USER_RANKS } from './scoring.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '../public');
@@ -53,25 +54,33 @@ function readJsonBody(req) {
   });
 }
 
-function formatUser(row) {
+function formatUser(row, todayPostCount = null) {
   if (!row) return null;
   const rank = getUserRank(row.score);
-  return {
+  const result = {
     id: row.id,
     username: row.username,
     region_id: row.region_id,
     region_name: row.region_name || '',
     score: row.score,
     rank: rank.name,
+    rank_level: rank.level,
     rank_badge: rank.badge,
+    daily_post_limit: rank.dailyPostLimit,
+    can_moderate: rank.canModerate,
+    permissions_label: rank.permissionsLabel,
     created_at: row.created_at,
   };
+  if (todayPostCount !== null) {
+    result.today_post_count = todayPostCount;
+  }
+  return result;
 }
 
 function formatPost(row, currentUserId = null, votedSet = null) {
   const authorRank = getUserRank(row.author_score);
   const hotScore =
-    row.status === 'published'
+    row.status === 'published' && !row.is_hidden
       ? calculateHotScore(row.base_score, row.published_at)
       : 0;
   return {
@@ -80,6 +89,7 @@ function formatPost(row, currentUserId = null, votedSet = null) {
     author_name: row.author_name,
     author_score: row.author_score,
     author_rank: authorRank.name,
+    author_rank_level: authorRank.level,
     author_rank_badge: authorRank.badge,
     region_id: row.region_id,
     region_name: row.region_name,
@@ -89,6 +99,8 @@ function formatPost(row, currentUserId = null, votedSet = null) {
     content: row.content,
     source_url: row.source_url || '',
     status: row.status,
+    is_hidden: Boolean(row.is_hidden),
+    moderation_reason: row.moderation_reason || '',
     views: row.views,
     upvotes_count: row.upvotes_count,
     comments_count: row.comments_count,
@@ -141,10 +153,10 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         return sendJson(res, 200, { ok: true });
       }
 
-      // Regions & Categories metadata
+      // Regions, Categories & Ranks metadata
       if (method === 'GET' && pathname === '/api/regions') {
         const regions = db.prepare('SELECT * FROM regions ORDER BY city, district').all();
-        return sendJson(res, 200, { regions, categories: CATEGORIES });
+        return sendJson(res, 200, { regions, categories: CATEGORIES, ranks: USER_RANKS });
       }
 
       // Register (초기 간단한 가입)
@@ -187,7 +199,7 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
           .get(result.lastInsertRowid);
 
         const token = signToken({ userId: userRow.id, username: userRow.username });
-        return sendJson(res, 201, { token, user: formatUser(userRow) });
+        return sendJson(res, 201, { token, user: formatUser(userRow, 0) });
       }
 
       // Login
@@ -209,10 +221,11 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         }
 
         const token = signToken({ userId: userRow.id, username: userRow.username });
-        return sendJson(res, 200, { token, user: formatUser(userRow) });
+        const todayCount = getTodayPostCount(db, userRow.id);
+        return sendJson(res, 200, { token, user: formatUser(userRow, todayCount) });
       }
 
-      // Current User Profile & Score Events
+      // Current User Profile, Score Events & Warnings
       if (method === 'GET' && pathname === '/api/auth/me') {
         if (!currentUser) return sendJson(res, 401, { error: '로그인이 필요합니다.' });
         const scoreEvents = db
@@ -225,7 +238,23 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
              LIMIT 20`
           )
           .all(currentUser.id);
-        return sendJson(res, 200, { user: formatUser(currentUser), scoreEvents });
+        const warnings = db
+          .prepare(
+            `SELECT w.*, u.username as moderator_name, p.title as post_title
+             FROM warnings w
+             LEFT JOIN users u ON u.id = w.moderator_id
+             LEFT JOIN posts p ON p.id = w.post_id
+             WHERE w.user_id = ?
+             ORDER BY w.id DESC
+             LIMIT 20`
+          )
+          .all(currentUser.id);
+        const todayCount = getTodayPostCount(db, currentUser.id);
+        return sendJson(res, 200, {
+          user: formatUser(currentUser, todayCount),
+          scoreEvents,
+          warnings,
+        });
       }
 
       // Update Home Region
@@ -288,8 +317,14 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
           }
           conditions.push("p.status = 'draft' AND p.author_id = ?");
           params.push(currentUser.id);
+        } else if (status === 'hidden') {
+          const userRank = currentUser ? getUserRank(currentUser.score) : null;
+          if (!currentUser || !userRank?.canModerate) {
+            return sendJson(res, 403, { error: '편집자 계급 이상만 내린 글을 조회할 수 있습니다.' });
+          }
+          conditions.push('p.is_hidden = 1');
         } else {
-          conditions.push("p.status = 'published'");
+          conditions.push("p.status = 'published' AND p.is_hidden = 0");
           if (mine && currentUser) {
             conditions.push('p.author_id = ?');
             params.push(currentUser.id);
@@ -349,6 +384,15 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
       // Create / Register / Publish Post
       if (method === 'POST' && pathname === '/api/posts') {
         if (!currentUser) return sendJson(res, 401, { error: '로그인이 필요합니다.' });
+
+        const userRank = getUserRank(currentUser.score);
+        const todayCount = getTodayPostCount(db, currentUser.id);
+        if (todayCount >= userRank.dailyPostLimit) {
+          return sendJson(res, 429, {
+            error: `현재 계급(${userRank.name})의 하루 글 작성 제한(${userRank.dailyPostLimit}개)에 도달했습니다.`,
+          });
+        }
+
         const body = await readJsonBody(req);
         const title = String(body.title || '').trim();
         const content = String(body.content || '').trim();
@@ -419,8 +463,8 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         return sendJson(res, 201, { post: formatPost(created, currentUser.id) });
       }
 
-      // Single post routes: /api/posts/:id, /api/posts/:id/vote, /api/posts/:id/comments
-      const postMatch = pathname.match(/^\/api\/posts\/(\d+)(?:\/(vote|comments))?$/);
+      // Single post routes: /api/posts/:id, /api/posts/:id/vote, /api/posts/:id/comments, /api/posts/:id/moderate, /api/posts/:id/warn
+      const postMatch = pathname.match(/^\/api\/posts\/(\d+)(?:\/(vote|comments|moderate|warn))?$/);
       if (postMatch) {
         const postId = Number(postMatch[1]);
         const subAction = postMatch[2] || null;
@@ -442,6 +486,15 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         // Draft visibility check
         if (postRow.status === 'draft' && (!currentUser || postRow.author_id !== currentUser.id)) {
           return sendJson(res, 403, { error: '비공개 초안입니다.' });
+        }
+
+        // Hidden post visibility check
+        const currentRank = currentUser ? getUserRank(currentUser.score) : null;
+        if (
+          postRow.is_hidden &&
+          (!currentUser || (postRow.author_id !== currentUser.id && !currentRank?.canModerate))
+        ) {
+          return sendJson(res, 403, { error: '편집자에 의해 내려진 뉴스입니다.' });
         }
 
         // GET /api/posts/:id
@@ -684,6 +737,82 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
             },
             comments_count: metrics.totalComments,
             base_score: metrics.baseScore,
+          });
+        }
+
+        // POST /api/posts/:id/moderate (편집자 글 내리기/복구)
+        if (method === 'POST' && subAction === 'moderate') {
+          if (!currentUser) return sendJson(res, 401, { error: '로그인이 필요합니다.' });
+          if (!currentRank?.canModerate) {
+            return sendJson(res, 403, { error: '수석 편집자 이상 계급만 글을 내리거나 복구할 수 있습니다.' });
+          }
+
+          const body = await readJsonBody(req);
+          const action = body.action === 'restore' ? 'restore' : 'hide';
+          const reason = String(body.reason || '').trim();
+
+          if (action === 'hide' && reason.length < 2) {
+            return sendJson(res, 400, { error: '글 내리기 사유를 2자 이상 입력해주세요.' });
+          }
+
+          const now = new Date().toISOString();
+          if (action === 'hide') {
+            db.prepare(
+              'UPDATE posts SET is_hidden = 1, moderation_reason = ?, moderated_by = ?, moderated_at = ? WHERE id = ?'
+            ).run(reason, currentUser.id, now, postId);
+          } else {
+            db.prepare(
+              "UPDATE posts SET is_hidden = 0, moderation_reason = '', moderated_by = NULL, moderated_at = NULL WHERE id = ?"
+            ).run(postId);
+          }
+
+          const updated = db
+            .prepare(
+              `SELECT p.*, u.username as author_name, u.score as author_score, r.full_name as region_name
+               FROM posts p
+               JOIN users u ON u.id = p.author_id
+               JOIN regions r ON r.id = p.region_id
+               WHERE p.id = ?`
+            )
+            .get(postId);
+
+          return sendJson(res, 200, { post: formatPost(updated, currentUser.id) });
+        }
+
+        // POST /api/posts/:id/warn (편집자 경고 조치)
+        if (method === 'POST' && subAction === 'warn') {
+          if (!currentUser) return sendJson(res, 401, { error: '로그인이 필요합니다.' });
+          if (!currentRank?.canModerate) {
+            return sendJson(res, 403, { error: '수석 편집자 이상 계급만 경고 조치를 할 수 있습니다.' });
+          }
+          if (postRow.author_id === currentUser.id) {
+            return sendJson(res, 400, { error: '본인에게 경고 조치를 할 수 없습니다.' });
+          }
+
+          const body = await readJsonBody(req);
+          const reason = String(body.reason || '').trim();
+          if (reason.length < 2) {
+            return sendJson(res, 400, { error: '경고 사유를 2자 이상 입력해주세요.' });
+          }
+
+          const now = new Date().toISOString();
+          db.prepare(
+            'INSERT INTO warnings (user_id, moderator_id, post_id, reason, created_at) VALUES (?, ?, ?, ?, ?)'
+          ).run(postRow.author_id, currentUser.id, postId, reason, now);
+
+          applyUserScore(
+            db,
+            postRow.author_id,
+            SCORE_WEIGHTS.USER_WARNING_PENALTY,
+            `편집자 경고: ${reason}`,
+            postId
+          );
+
+          const targetUser = db.prepare('SELECT score FROM users WHERE id = ?').get(postRow.author_id);
+          return sendJson(res, 201, {
+            warned: true,
+            target_user_score: targetUser.score,
+            target_user_rank: getUserRank(targetUser.score).name,
           });
         }
       }

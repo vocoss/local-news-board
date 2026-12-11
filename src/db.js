@@ -58,6 +58,10 @@ export function createDatabase(dbPath = 'localpulse.db', { seedSample = true } =
       source_url TEXT DEFAULT '',
       status TEXT NOT NULL DEFAULT 'published' CHECK(status IN ('draft', 'published')),
       published_rewarded INTEGER NOT NULL DEFAULT 0,
+      is_hidden INTEGER NOT NULL DEFAULT 0,
+      moderation_reason TEXT DEFAULT '',
+      moderated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      moderated_at TEXT,
       views INTEGER NOT NULL DEFAULT 0,
       upvotes_count INTEGER NOT NULL DEFAULT 0,
       comments_count INTEGER NOT NULL DEFAULT 0,
@@ -91,10 +95,35 @@ export function createDatabase(dbPath = 'localpulse.db', { seedSample = true } =
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS warnings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      moderator_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_posts_region_status ON posts(region_id, status);
     CREATE INDEX IF NOT EXISTS idx_posts_published_at ON posts(published_at DESC);
     CREATE INDEX IF NOT EXISTS idx_comments_post_id ON comments(post_id);
+    CREATE INDEX IF NOT EXISTS idx_warnings_user_id ON warnings(user_id);
   `);
+
+  // Ensure new moderation columns exist on pre-existing DBs
+  const postCols = new Set(db.prepare('PRAGMA table_info(posts)').all().map((c) => c.name));
+  if (!postCols.has('is_hidden')) {
+    db.exec('ALTER TABLE posts ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!postCols.has('moderation_reason')) {
+    db.exec("ALTER TABLE posts ADD COLUMN moderation_reason TEXT DEFAULT '';");
+  }
+  if (!postCols.has('moderated_by')) {
+    db.exec('ALTER TABLE posts ADD COLUMN moderated_by INTEGER REFERENCES users(id) ON DELETE SET NULL;');
+  }
+  if (!postCols.has('moderated_at')) {
+    db.exec('ALTER TABLE posts ADD COLUMN moderated_at TEXT;');
+  }
 
   const insertRegion = db.prepare(
     'INSERT OR IGNORE INTO regions (id, city, district, full_name) VALUES (?, ?, ?, ?)'
@@ -121,8 +150,8 @@ function seedInitialData(db) {
     'INSERT INTO users (username, password_hash, region_id, score, created_at) VALUES (?, ?, ?, ?, ?)'
   );
   const demoPass = hashPassword('demo1234');
-  const u1 = insertUser.run('마포지기', demoPass, 'seoul-mapo', 165, hoursAgo(72)).lastInsertRowid;
-  const u2 = insertUser.run('강남통신원', demoPass, 'seoul-gangnam', 85, hoursAgo(48)).lastInsertRowid;
+  const u1 = insertUser.run('마포지기', demoPass, 'seoul-mapo', 270, hoursAgo(72)).lastInsertRowid;
+  const u2 = insertUser.run('강남통신원', demoPass, 'seoul-gangnam', 95, hoursAgo(48)).lastInsertRowid;
   const u3 = insertUser.run('분당이웃', demoPass, 'gyeonggi-bundang', 45, hoursAgo(24)).lastInsertRowid;
 
   const samplePosts = [
@@ -258,4 +287,16 @@ export function recalculatePostMetrics(db, postId) {
   ).run(upvotes, totalComments, baseScore, postId);
 
   return { upvotes, totalComments, otherComments, baseScore };
+}
+
+/**
+ * 오늘(로컬 자정 이후) 사용자가 작성한 게시물 수 조회
+ */
+export function getTodayPostCount(db, userId) {
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+  const startIso = startOfDay.toISOString();
+  return db
+    .prepare('SELECT COUNT(*) as cnt FROM posts WHERE author_id = ? AND created_at >= ?')
+    .get(userId, startIso).cnt;
 }

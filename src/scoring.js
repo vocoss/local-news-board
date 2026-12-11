@@ -1,5 +1,5 @@
 /**
- * 점수 체계 및 등급 계산 모듈
+ * 점수 체계 및 6단계 계급/권한 계산 모듈
  */
 
 export const SCORE_WEIGHTS = {
@@ -12,17 +12,68 @@ export const SCORE_WEIGHTS = {
   USER_RECEIVE_UPVOTE: 5,
   USER_WRITE_COMMENT: 2,
   USER_GIVE_UPVOTE: 1,
+  USER_WARNING_PENALTY: -10,
 };
 
 export const USER_RANKS = [
-  { minScore: 400, name: '우리동네 편집장', badge: 'editor' },
-  { minScore: 150, name: '지역 리포터', badge: 'reporter' },
-  { minScore: 50, name: '동네 통신원', badge: 'correspondent' },
-  { minScore: 0, name: '새싹 이웃', badge: 'seedling' },
+  {
+    level: 6,
+    minScore: 400,
+    name: '우리동네 편집장',
+    badge: 'editor-chief',
+    dailyPostLimit: 10,
+    canModerate: true,
+    permissionsLabel: '하루 10개 작성 · 글 내리기 · 경고 조치',
+  },
+  {
+    level: 5,
+    minScore: 250,
+    name: '수석 편집자',
+    badge: 'editor',
+    dailyPostLimit: 8,
+    canModerate: true,
+    permissionsLabel: '하루 8개 작성 · 글 내리기 · 경고 조치',
+  },
+  {
+    level: 4,
+    minScore: 150,
+    name: '지역 리포터',
+    badge: 'reporter',
+    dailyPostLimit: 6,
+    canModerate: false,
+    permissionsLabel: '하루 6개 작성 · 뉴스 발행 · 추천/댓글',
+  },
+  {
+    level: 3,
+    minScore: 80,
+    name: '골목 통신원',
+    badge: 'correspondent',
+    dailyPostLimit: 4,
+    canModerate: false,
+    permissionsLabel: '하루 4개 작성 · 뉴스 발행 · 추천/댓글',
+  },
+  {
+    level: 2,
+    minScore: 30,
+    name: '동네 주민',
+    badge: 'resident',
+    dailyPostLimit: 2,
+    canModerate: false,
+    permissionsLabel: '하루 2개 작성 · 뉴스 발행 · 추천/댓글',
+  },
+  {
+    level: 1,
+    minScore: 0,
+    name: '새싹 이웃',
+    badge: 'seedling',
+    dailyPostLimit: 1,
+    canModerate: false,
+    permissionsLabel: '하루 1개 작성 · 뉴스 발행 · 추천/댓글',
+  },
 ];
 
 /**
- * 사용자 점수에 따른 지역 주민 등급 반환
+ * 사용자 점수에 따른 6단계 지역 주민 계급 및 권한 반환
  */
 export function getUserRank(score = 0) {
   const safeScore = Math.max(0, Number(score) || 0);
