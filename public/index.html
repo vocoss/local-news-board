@@ -14,9 +14,14 @@
           <span class="brand-dot"></span>
           <span>동네뉴스</span>
         </a>
-        <select id="regionSelect" class="region-select" aria-label="지역 선택">
-          <option value="all">전체 지역</option>
-        </select>
+        <div class="region-cascade">
+          <select id="citySelect" class="region-select" aria-label="광역시도 선택">
+            <option value="all">전국 (시/도)</option>
+          </select>
+          <select id="regionSelect" class="region-select" aria-label="자치시 구 군 선택">
+            <option value="all">전체 시/군/구</option>
+          </select>
+        </div>
       </div>
 
       <div class="search-box">

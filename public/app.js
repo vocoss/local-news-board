@@ -1,9 +1,11 @@
 const state = {
   token: localStorage.getItem('lp_token') || '',
   user: null,
+  cities: [],
   regions: [],
   categories: [],
   ranks: [],
+  selectedCity: 'all',
   selectedRegion: 'all',
   selectedCategory: 'all',
   selectedVerify: 'all',
@@ -14,6 +16,7 @@ const state = {
 };
 
 const el = {
+  citySelect: document.getElementById('citySelect'),
   regionSelect: document.getElementById('regionSelect'),
   searchInput: document.getElementById('searchInput'),
   userActions: document.getElementById('userActions'),
@@ -77,38 +80,68 @@ function categoryLabel(id) {
 
 async function init() {
   const meta = await api('/api/regions');
+  state.cities = meta.cities || [];
   state.regions = meta.regions;
   state.categories = meta.categories;
   state.ranks = meta.ranks || [];
-
-  renderRegionOptions();
-  renderCategoryChips();
-  renderRankGuide();
 
   if (state.token) {
     try {
       const me = await api('/api/auth/me');
       state.user = me.user;
-      state.selectedRegion = me.user.region_id;
-      el.regionSelect.value = state.selectedRegion;
+      syncSelectedRegionById(me.user.region_id);
     } catch {
       state.token = '';
       localStorage.removeItem('lp_token');
     }
   }
 
+  renderCityOptions();
+  renderRegionOptions();
+  renderCategoryChips();
+  renderRankGuide();
   renderUserActions();
   bindEvents();
   await Promise.all([loadPosts(), loadLeaderboard()]);
 }
 
+function syncSelectedRegionById(regionId) {
+  const found = state.regions.find((r) => r.id === regionId);
+  if (found) {
+    state.selectedCity = found.city;
+    state.selectedRegion = found.id;
+  } else {
+    state.selectedCity = 'all';
+    state.selectedRegion = 'all';
+  }
+}
+
+function renderCityOptions() {
+  const opts = ['<option value="all">전국 (시/도)</option>'];
+  for (const city of state.cities) {
+    opts.push(`<option value="${escapeHtml(city)}">${escapeHtml(city)}</option>`);
+  }
+  el.citySelect.innerHTML = opts.join('');
+  el.citySelect.value = state.selectedCity;
+}
+
 function renderRegionOptions() {
-  const opts = ['<option value="all">전체 지역</option>'];
-  for (const r of state.regions) {
-    opts.push(`<option value="${escapeHtml(r.id)}">${escapeHtml(r.full_name)}</option>`);
+  if (state.selectedCity === 'all') {
+    el.regionSelect.innerHTML = '<option value="all">전체 시/군/구</option>';
+    el.regionSelect.value = 'all';
+    el.regionSelect.disabled = true;
+    return;
+  }
+  el.regionSelect.disabled = false;
+  const filtered = state.regions.filter((r) => r.city === state.selectedCity);
+  const opts = ['<option value="all">전체 시/군/구</option>'];
+  for (const r of filtered) {
+    opts.push(`<option value="${escapeHtml(r.id)}">${escapeHtml(r.district)}</option>`);
   }
   el.regionSelect.innerHTML = opts.join('');
-  el.regionSelect.value = state.selectedRegion;
+  el.regionSelect.value = filtered.some((r) => r.id === state.selectedRegion)
+    ? state.selectedRegion
+    : 'all';
 }
 
 function renderCategoryChips() {
@@ -174,10 +207,20 @@ function bindEvents() {
   el.brandLink.onclick = (e) => {
     e.preventDefault();
     state.viewMode = 'feed';
+    state.selectedCity = 'all';
     state.selectedRegion = 'all';
     state.selectedCategory = 'all';
-    el.regionSelect.value = 'all';
+    renderCityOptions();
+    renderRegionOptions();
     renderCategoryChips();
+    loadPosts();
+    loadLeaderboard();
+  };
+
+  el.citySelect.onchange = () => {
+    state.selectedCity = el.citySelect.value;
+    state.selectedRegion = 'all';
+    renderRegionOptions();
     loadPosts();
     loadLeaderboard();
   };
@@ -229,6 +272,7 @@ function bindEvents() {
 
 async function loadPosts() {
   const params = new URLSearchParams({
+    city: state.selectedCity,
     region_id: state.selectedRegion,
     category: state.selectedCategory,
     verification_status: state.selectedVerify,
@@ -363,14 +407,21 @@ async function refreshMeSilently() {
 }
 
 async function loadLeaderboard() {
-  const regionName =
-    state.selectedRegion === 'all'
-      ? '전체 지역'
-      : state.regions.find((r) => r.id === state.selectedRegion)?.full_name || '선택 지역';
+  let regionName = '전국';
+  if (state.selectedRegion !== 'all') {
+    regionName =
+      state.regions.find((r) => r.id === state.selectedRegion)?.full_name || '선택 지역';
+  } else if (state.selectedCity !== 'all') {
+    regionName = state.selectedCity;
+  }
   el.leaderboardRegionLabel.textContent = `${regionName} TOP 기여자`;
 
   try {
-    const data = await api(`/api/leaderboard?region_id=${encodeURIComponent(state.selectedRegion)}`);
+    const params = new URLSearchParams({
+      city: state.selectedCity,
+      region_id: state.selectedRegion,
+    });
+    const data = await api(`/api/leaderboard?${params.toString()}`);
     if (!data.leaderboard.length) {
       el.leaderboardList.innerHTML = `<li class="side-subtitle">아직 활동 중인 주민이 없습니다.</li>`;
       return;
@@ -405,11 +456,34 @@ function closeModal() {
   el.modalContent.innerHTML = '';
 }
 
-function openAuthModal(mode = 'register') {
-  const regionOptions = state.regions
-    .map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.full_name)}</option>`)
+function bindCascadeSelect(cityEl, districtEl, defaultRegionId) {
+  const initialRegion =
+    state.regions.find((r) => r.id === defaultRegionId) || state.regions[0];
+  const initialCity = initialRegion ? initialRegion.city : state.cities[0];
+
+  cityEl.innerHTML = state.cities
+    .map(
+      (c) =>
+        `<option value="${escapeHtml(c)}" ${c === initialCity ? 'selected' : ''}>${escapeHtml(c)}</option>`
+    )
     .join('');
 
+  function updateDistricts(targetRegionId = null) {
+    const city = cityEl.value;
+    const list = state.regions.filter((r) => r.city === city);
+    districtEl.innerHTML = list
+      .map(
+        (r) =>
+          `<option value="${escapeHtml(r.id)}" ${r.id === targetRegionId ? 'selected' : ''}>${escapeHtml(r.district)}</option>`
+      )
+      .join('');
+  }
+
+  updateDistricts(initialRegion?.id);
+  cityEl.onchange = () => updateDistricts();
+}
+
+function openAuthModal(mode = 'register') {
   openModal(`
     <div class="modal-header">
       <h2 class="modal-title">${mode === 'register' ? '동네뉴스 간편 가입' : '로그인'}</h2>
@@ -431,9 +505,15 @@ function openAuthModal(mode = 'register') {
       ${
         mode === 'register'
           ? `
-        <div class="form-group">
-          <label for="authRegion">내 활동 지역</label>
-          <select id="authRegion">${regionOptions}</select>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="authCity">광역시/도</label>
+            <select id="authCity"></select>
+          </div>
+          <div class="form-group">
+            <label for="authRegion">자치시/구/군</label>
+            <select id="authRegion"></select>
+          </div>
         </div>`
           : `<p class="side-subtitle">체험 계정: <strong>마포지기</strong> / <strong>demo1234</strong></p>`
       }
@@ -444,8 +524,21 @@ function openAuthModal(mode = 'register') {
   `);
 
   document.getElementById('closeModalBtn').onclick = closeModal;
+  bindCascadeSelect(
+    document.getElementById('postCity'),
+    document.getElementById('postRegion'),
+    defaultRegion
+  );
   document.getElementById('tabRegister').onclick = () => openAuthModal('register');
   document.getElementById('tabLogin').onclick = () => openAuthModal('login');
+
+  if (mode === 'register') {
+    bindCascadeSelect(
+      document.getElementById('authCity'),
+      document.getElementById('authRegion'),
+      'seoul-mapo'
+    );
+  }
 
   document.getElementById('authForm').onsubmit = async (e) => {
     e.preventDefault();
@@ -460,9 +553,10 @@ function openAuthModal(mode = 'register') {
 
       state.token = res.token;
       state.user = res.user;
-      state.selectedRegion = res.user.region_id;
+      syncSelectedRegionById(res.user.region_id);
       localStorage.setItem('lp_token', res.token);
-      el.regionSelect.value = state.selectedRegion;
+      renderCityOptions();
+      renderRegionOptions();
 
       closeModal();
       renderUserActions();
@@ -481,12 +575,6 @@ function openEditorModal(post = null) {
   const limitReached = !isEdit && todayCount >= dailyLimit;
 
   const defaultRegion = post?.region_id || state.user?.region_id || state.regions[0]?.id;
-  const regionOptions = state.regions
-    .map(
-      (r) =>
-        `<option value="${escapeHtml(r.id)}" ${r.id === defaultRegion ? 'selected' : ''}>${escapeHtml(r.full_name)}</option>`
-    )
-    .join('');
   const categoryOptions = state.categories
     .map(
       (c) =>
@@ -510,13 +598,17 @@ function openEditorModal(post = null) {
     <form id="editorForm">
       <div class="form-row">
         <div class="form-group">
-          <label for="postRegion">지역</label>
-          <select id="postRegion">${regionOptions}</select>
+          <label for="postCity">광역시/도</label>
+          <select id="postCity"></select>
         </div>
         <div class="form-group">
-          <label for="postCategory">카테고리</label>
-          <select id="postCategory">${categoryOptions}</select>
+          <label for="postRegion">자치시/구/군</label>
+          <select id="postRegion"></select>
         </div>
+      </div>
+      <div class="form-group">
+        <label for="postCategory">카테고리</label>
+        <select id="postCategory">${categoryOptions}</select>
       </div>
       <div class="form-group">
         <label for="postTitle">제목</label>
@@ -542,6 +634,11 @@ function openEditorModal(post = null) {
   `);
 
   document.getElementById('closeModalBtn').onclick = closeModal;
+  bindCascadeSelect(
+    document.getElementById('postCity'),
+    document.getElementById('postRegion'),
+    defaultRegion
+  );
 
   async function submitPost(status) {
     const payload = {
@@ -718,6 +815,11 @@ async function openDetailModal(postId) {
     `);
 
     document.getElementById('closeModalBtn').onclick = closeModal;
+  bindCascadeSelect(
+    document.getElementById('postCity'),
+    document.getElementById('postRegion'),
+    defaultRegion
+  );
 
     const detailVoteBtn = document.getElementById('detailVoteBtn');
     if (detailVoteBtn) {
@@ -907,6 +1009,11 @@ async function openProfileModal() {
     `);
 
     document.getElementById('closeModalBtn').onclick = closeModal;
+  bindCascadeSelect(
+    document.getElementById('postCity'),
+    document.getElementById('postRegion'),
+    defaultRegion
+  );
     document.getElementById('viewDraftsBtn').onclick = () => {
       closeModal();
       state.viewMode = 'drafts';
