@@ -285,4 +285,77 @@ describe('Local News Board API', () => {
     assert.equal(restoreRes.status, 200);
     assert.equal(restoreRes.data.post.is_hidden, false);
   });
+
+  it('supports verification badges (verified/checking/misinfo) and improved scoring', async () => {
+    const writer = await api('/api/auth/register', {
+      method: 'POST',
+      body: { username: '검증작성자', password: 'pass1234', region_id: 'seoul-gangnam' },
+    });
+    const editor = await api('/api/auth/register', {
+      method: 'POST',
+      body: { username: '검증편집장', password: 'pass1234', region_id: 'seoul-gangnam' },
+    });
+    db.prepare('UPDATE users SET score = 420 WHERE id = ?').run(editor.data.user.id);
+
+    const postRes = await api('/api/posts', {
+      method: 'POST',
+      token: writer.data.token,
+      body: {
+        title: '강남구 도서관 연장 운영 안내',
+        content: '평일 밤 10시까지 자료실이 연장 운영됩니다.',
+        region_id: 'seoul-gangnam',
+        category: 'local',
+        source_url: 'https://gangnam.go.kr',
+        status: 'published',
+      },
+    });
+    assert.equal(postRes.status, 201);
+    const postId = postRes.data.post.id;
+    assert.equal(postRes.data.post.verification_status, 'unverified');
+    assert.equal(postRes.data.post.base_score, 5); // source bonus +5
+
+    // Non-editor cannot verify
+    const denied = await api(`/api/posts/${postId}/verify`, {
+      method: 'POST',
+      token: writer.data.token,
+      body: { status: 'verified', note: '셀프 확인' },
+    });
+    assert.equal(denied.status, 403);
+
+    // Editor verifies post (+10 author bonus, post score (5 + 10) * 1.25 = 18.8)
+    const verifyRes = await api(`/api/posts/${postId}/verify`, {
+      method: 'POST',
+      token: editor.data.token,
+      body: { status: 'verified', note: '구청 공지 확인 완료' },
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.data.post.verification_status, 'verified');
+    assert.equal(verifyRes.data.post.verification_label, '확인됨');
+    assert.equal(verifyRes.data.post.base_score, 18.8);
+
+    const writerMe = await api('/api/auth/me', { token: writer.data.token });
+    assert.equal(writerMe.data.user.score, 25); // 15 publish + 10 verified
+
+    // Filter by verification_status
+    const verifiedList = await api('/api/posts?verification_status=verified');
+    assert.equal(verifiedList.data.posts.some((p) => p.id === postId), true);
+
+    // Detail endpoint includes score_breakdown
+    const detail = await api(`/api/posts/${postId}`);
+    assert.equal(detail.data.post.score_breakdown.sourceBonus, 5);
+    assert.equal(detail.data.post.score_breakdown.verificationMultiplier, 1.25);
+
+    // Editor marks as misinfo (-15 penalty to author, score drops)
+    const misinfoRes = await api(`/api/posts/${postId}/verify`, {
+      method: 'POST',
+      token: editor.data.token,
+      body: { status: 'misinfo', note: '날짜 오기재 확인' },
+    });
+    assert.equal(misinfoRes.status, 200);
+    assert.equal(misinfoRes.data.post.verification_status, 'misinfo');
+    assert.ok(misinfoRes.data.post.base_score < 5);
+
+    const writerAfterMisinfo = await api('/api/auth/me', { token: writer.data.token });
+    assert.equal(writerAfterMisinfo.data.user.score, 10); // 25 - 15
+  });
 });

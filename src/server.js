@@ -9,7 +9,15 @@ import {
   recalculatePostMetrics,
 } from './db.js';
 import { hashPassword, signToken, verifyPassword, verifyToken } from './auth.js';
-import { calculateHotScore, getUserRank, SCORE_WEIGHTS, USER_RANKS } from './scoring.js';
+import {
+  calculateHotScore,
+  getPostScoreBreakdown,
+  getUserRank,
+  getVerificationMeta,
+  SCORE_WEIGHTS,
+  USER_RANKS,
+  VERIFICATION_STATUSES,
+} from './scoring.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '../public');
@@ -77,11 +85,13 @@ function formatUser(row, todayPostCount = null) {
   return result;
 }
 
-function formatPost(row, currentUserId = null, votedSet = null) {
+function formatPost(row, currentUserId = null, votedSet = null, breakdown = null) {
   const authorRank = getUserRank(row.author_score);
+  const vStatus = row.verification_status || 'unverified';
+  const vMeta = getVerificationMeta(vStatus);
   const hotScore =
     row.status === 'published' && !row.is_hidden
-      ? calculateHotScore(row.base_score, row.published_at)
+      ? calculateHotScore(row.base_score, row.published_at, Date.now(), vStatus)
       : 0;
   return {
     id: row.id,
@@ -101,11 +111,16 @@ function formatPost(row, currentUserId = null, votedSet = null) {
     status: row.status,
     is_hidden: Boolean(row.is_hidden),
     moderation_reason: row.moderation_reason || '',
+    verification_status: vStatus,
+    verification_label: vMeta.label,
+    verification_note: row.verification_note || '',
+    verified_at: row.verified_at || null,
     views: row.views,
     upvotes_count: row.upvotes_count,
     comments_count: row.comments_count,
     base_score: row.base_score,
     hot_score: hotScore,
+    score_breakdown: breakdown,
     voted_by_me: votedSet ? votedSet.has(row.id) : false,
     is_mine: currentUserId ? row.author_id === currentUserId : false,
     created_at: row.created_at,
@@ -153,10 +168,15 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         return sendJson(res, 200, { ok: true });
       }
 
-      // Regions, Categories & Ranks metadata
+      // Regions, Categories, Ranks & Verification metadata
       if (method === 'GET' && pathname === '/api/regions') {
         const regions = db.prepare('SELECT * FROM regions ORDER BY city, district').all();
-        return sendJson(res, 200, { regions, categories: CATEGORIES, ranks: USER_RANKS });
+        return sendJson(res, 200, {
+          regions,
+          categories: CATEGORIES,
+          ranks: USER_RANKS,
+          verificationStatuses: Object.values(VERIFICATION_STATUSES),
+        });
       }
 
       // Register (초기 간단한 가입)
@@ -306,6 +326,7 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         const sort = url.searchParams.get('sort') || 'hot';
         const query = (url.searchParams.get('q') || '').trim();
         const status = url.searchParams.get('status') || 'published';
+        const verificationStatus = url.searchParams.get('verification_status') || 'all';
         const mine = url.searchParams.get('mine') === 'true';
 
         const conditions = [];
@@ -338,6 +359,10 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         if (category && category !== 'all') {
           conditions.push('p.category = ?');
           params.push(category);
+        }
+        if (verificationStatus && verificationStatus !== 'all' && VERIFICATION_STATUSES[verificationStatus]) {
+          conditions.push('p.verification_status = ?');
+          params.push(verificationStatus);
         }
         if (query) {
           conditions.push('(p.title LIKE ? OR p.summary LIKE ? OR p.content LIKE ?)');
@@ -449,6 +474,7 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         if (status === 'published') {
           applyUserScore(db, currentUser.id, SCORE_WEIGHTS.USER_PUBLISH_POST, '뉴스 발행', postId);
         }
+        recalculatePostMetrics(db, postId);
 
         const created = db
           .prepare(
@@ -463,8 +489,8 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         return sendJson(res, 201, { post: formatPost(created, currentUser.id) });
       }
 
-      // Single post routes: /api/posts/:id, /api/posts/:id/vote, /api/posts/:id/comments, /api/posts/:id/moderate, /api/posts/:id/warn
-      const postMatch = pathname.match(/^\/api\/posts\/(\d+)(?:\/(vote|comments|moderate|warn))?$/);
+      // Single post routes: /api/posts/:id, /api/posts/:id/vote, /api/posts/:id/comments, /api/posts/:id/moderate, /api/posts/:id/warn, /api/posts/:id/verify
+      const postMatch = pathname.match(/^\/api\/posts\/(\d+)(?:\/(vote|comments|moderate|warn|verify))?$/);
       if (postMatch) {
         const postId = Number(postMatch[1]);
         const subAction = postMatch[2] || null;
@@ -536,8 +562,19 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
               author_rank: getUserRank(c.author_score).name,
             }));
 
+          const otherComments = db
+            .prepare('SELECT COUNT(*) as cnt FROM comments WHERE post_id = ? AND author_id != ?')
+            .get(postId, refreshed.author_id).cnt;
+          const breakdown = getPostScoreBreakdown({
+            upvotes: refreshed.upvotes_count,
+            otherComments,
+            views: refreshed.views,
+            hasSource: Boolean(refreshed.source_url && refreshed.source_url.trim()),
+            verificationStatus: refreshed.verification_status || 'unverified',
+          });
+
           return sendJson(res, 200, {
-            post: formatPost(refreshed, currentUser?.id, votedSet),
+            post: formatPost(refreshed, currentUser?.id, votedSet, breakdown),
             comments,
           });
         }
@@ -603,6 +640,7 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
             now,
             postId
           );
+          recalculatePostMetrics(db, postId);
 
           const updated = db
             .prepare(
@@ -814,6 +852,62 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
             target_user_score: targetUser.score,
             target_user_rank: getUserRank(targetUser.score).name,
           });
+        }
+
+        // POST /api/posts/:id/verify (편집자 뉴스 신뢰도 검증 뱃지 설정)
+        if (method === 'POST' && subAction === 'verify') {
+          if (!currentUser) return sendJson(res, 401, { error: '로그인이 필요합니다.' });
+          if (!currentRank?.canModerate) {
+            return sendJson(res, 403, { error: '수석 편집자 이상 계급만 사실 검증 상태를 변경할 수 있습니다.' });
+          }
+
+          const body = await readJsonBody(req);
+          const nextStatus = String(body.status || '').trim();
+          const note = String(body.note || '').trim();
+          if (!VERIFICATION_STATUSES[nextStatus]) {
+            return sendJson(res, 400, { error: '유효한 검증 상태가 아닙니다.' });
+          }
+
+          const now = new Date().toISOString();
+          let rewardedFlag = postRow.verification_rewarded;
+          if (nextStatus === 'verified' && postRow.verification_rewarded !== 1) {
+            rewardedFlag = 1;
+            applyUserScore(
+              db,
+              postRow.author_id,
+              SCORE_WEIGHTS.USER_VERIFIED_BONUS,
+              '뉴스 사실 확인(Verified) 보너스',
+              postId
+            );
+          } else if (nextStatus === 'misinfo' && postRow.verification_rewarded !== -1) {
+            rewardedFlag = -1;
+            applyUserScore(
+              db,
+              postRow.author_id,
+              SCORE_WEIGHTS.USER_MISINFO_PENALTY,
+              '잘못된 정보(Misinfo) 판정 감점',
+              postId
+            );
+          }
+
+          db.prepare(
+            `UPDATE posts
+             SET verification_status = ?, verification_note = ?, verified_by = ?, verified_at = ?, verification_rewarded = ?
+             WHERE id = ?`
+          ).run(nextStatus, note, currentUser.id, now, rewardedFlag, postId);
+
+          recalculatePostMetrics(db, postId);
+          const updated = db
+            .prepare(
+              `SELECT p.*, u.username as author_name, u.score as author_score, r.full_name as region_name
+               FROM posts p
+               JOIN users u ON u.id = p.author_id
+               JOIN regions r ON r.id = p.region_id
+               WHERE p.id = ?`
+            )
+            .get(postId);
+
+          return sendJson(res, 200, { post: formatPost(updated, currentUser.id) });
         }
       }
 

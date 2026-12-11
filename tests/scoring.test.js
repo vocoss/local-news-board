@@ -45,9 +45,29 @@ describe('Scoring & 6-Tier Rank System', () => {
     assert.equal(r6.canModerate, true);
   });
 
-  it('calculates base score with view cap at 20', () => {
+  it('calculates base score with view cap at 20, source bonus, and verification multipliers', () => {
     const score = calculateBaseScore({ upvotes: 3, otherComments: 2, views: 200 });
     assert.equal(score, 56);
+
+    const verifiedWithSource = calculateBaseScore({
+      upvotes: 2,
+      otherComments: 1,
+      views: 10,
+      hasSource: true,
+      verificationStatus: 'verified',
+    });
+    // raw = 20 + 3 + 2 + 5 = 30; (30 + 10) * 1.25 = 50
+    assert.equal(verifiedWithSource, 50);
+
+    const misinfoScore = calculateBaseScore({
+      upvotes: 2,
+      otherComments: 1,
+      views: 10,
+      hasSource: false,
+      verificationStatus: 'misinfo',
+    });
+    // raw = 25; 25 * 0.2 = 5
+    assert.equal(misinfoScore, 5);
   });
 
   it('applies time decay so newer posts rank higher given equal base score', () => {

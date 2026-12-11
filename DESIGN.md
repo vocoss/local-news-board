@@ -28,19 +28,28 @@
 ## 4. 점수 체계 설계 (Scoring System)
 
 ### 4.1 뉴스 점수 (Post Score & Hot Ranking)
-- **기본 점수 (`base_score`)**:
-  - 추천(Upvote): **+10점** (작성자 본인 추천 불가, 1인 1회 토글)
+- **신뢰도 검증 상태 (`verification_status`)**:
+  - `unverified` (**미확인**, 기본값): 아직 사실 검증이 되지 않은 뉴스 (×1.0)
+  - `checking` (**확인중**): 편집자가 사실 여부를 확인 중인 뉴스 (×1.0)
+  - `verified` (**확인됨**): 편집자가 사실·출처를 확인한 뉴스 (×1.25 + 보너스 10점)
+  - `misinfo` (**잘못된 정보**): 허위·오류로 판정된 뉴스 (×0.2 감산)
+- **개선된 기본 점수 (`base_score`)**:
+  - 추천(Upvote): **+10점**
   - 타인 댓글(Comment): **+3점**
-  - 조회수(View): **+0.2점** (어뷰징 방지를 위해 최대 20점, 즉 100회분까지만 반영)
+  - 조회수(View): **+0.2점** (최대 20점 캡)
+  - 출처 링크(`source_url`) 첨부: **+5점**
   - 공식:
-    `base_score = (upvotes * 10) + (other_comments * 3) + min(views * 0.2, 20)`
+    `raw = (upvotes * 10) + (other_comments * 3) + min(views * 0.2, 20) + (has_source ? 5 : 0)`
+    `base_score = round((raw + verification_bonus) * verification_multiplier, 1)`
 - **인기 랭킹 점수 (`hot_score`)**:
   - 최신 뉴스와 높은 점수 뉴스의 균형을 맞추기 위한 시간 감쇠(Time Decay) 적용:
-    `hot_score = (base_score + 1) / ((age_hours + 2) ^ 1.5)`
+    `hot_score = ((base_score + 1) / ((age_hours + 2) ^ 1.5)) * (misinfo ? 0.1 : 1)`
 
 ### 4.2 사용자 기여 점수 (User Score & Rank)
 활동에 따라 사용자에게 지역 기여 점수가 부여되며, 점수 이벤트 로그(`score_events`)로 투명하게 관리됩니다.
 - 뉴스 최초 발행(`published`): **+15점**
+- 내 뉴스가 `확인됨(verified)` 판정: **+10점** (최초 1회)
+- 내 뉴스가 `잘못된 정보(misinfo)` 판정: **-15점** (최초 1회)
 - 내 뉴스가 추천을 받을 때: **+5점** (추천 취소 시 **-5점**)
 - 다른 사람 뉴스에 댓글 작성: **+2점**
 - 다른 사람 뉴스 추천: **+1점** (추천 취소 시 **-1점**)

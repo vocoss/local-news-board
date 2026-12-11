@@ -62,6 +62,11 @@ export function createDatabase(dbPath = 'localpulse.db', { seedSample = true } =
       moderation_reason TEXT DEFAULT '',
       moderated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       moderated_at TEXT,
+      verification_status TEXT NOT NULL DEFAULT 'unverified' CHECK(verification_status IN ('unverified', 'checking', 'verified', 'misinfo')),
+      verification_note TEXT DEFAULT '',
+      verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      verified_at TEXT,
+      verification_rewarded INTEGER NOT NULL DEFAULT 0,
       views INTEGER NOT NULL DEFAULT 0,
       upvotes_count INTEGER NOT NULL DEFAULT 0,
       comments_count INTEGER NOT NULL DEFAULT 0,
@@ -124,6 +129,21 @@ export function createDatabase(dbPath = 'localpulse.db', { seedSample = true } =
   if (!postCols.has('moderated_at')) {
     db.exec('ALTER TABLE posts ADD COLUMN moderated_at TEXT;');
   }
+  if (!postCols.has('verification_status')) {
+    db.exec("ALTER TABLE posts ADD COLUMN verification_status TEXT NOT NULL DEFAULT 'unverified';");
+  }
+  if (!postCols.has('verification_note')) {
+    db.exec("ALTER TABLE posts ADD COLUMN verification_note TEXT DEFAULT '';");
+  }
+  if (!postCols.has('verified_by')) {
+    db.exec('ALTER TABLE posts ADD COLUMN verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL;');
+  }
+  if (!postCols.has('verified_at')) {
+    db.exec('ALTER TABLE posts ADD COLUMN verified_at TEXT;');
+  }
+  if (!postCols.has('verification_rewarded')) {
+    db.exec('ALTER TABLE posts ADD COLUMN verification_rewarded INTEGER NOT NULL DEFAULT 0;');
+  }
 
   const insertRegion = db.prepare(
     'INSERT OR IGNORE INTO regions (id, city, district, full_name) VALUES (?, ?, ?, ?)'
@@ -163,6 +183,9 @@ function seedInitialData(db) {
       summary: '연남동에서 대흥역 구간까지 노후 보안등 40여 개가 LED로 교체되어 밤 산책이 한결 안전해졌습니다.',
       content:
         '마포구 경의선 숲길 주요 구간(연남동~대흥역)의 노후 보안등 교체가 이번 주 마무리되었습니다.\n\n특히 자전거 도로와 보행로 경계 구간에 시인성이 높은 바닥 유도등이 추가 설치되어 야간 통행 시 안전사고 위험이 크게 줄어들 것으로 기대됩니다.',
+      source_url: 'https://www.mapo.go.kr',
+      verification_status: 'verified',
+      verification_note: '마포구청 보도자료 확인 완료',
       upvotes: 8,
       comments: 2,
       views: 64,
@@ -176,6 +199,9 @@ function seedInitialData(db) {
       summary: '집중호우 대비 강남역~선릉역 구간 배수 시설 일제 정비가 주말 오전 진행됩니다.',
       content:
         '강남구청 치수과는 다가오는 장마철을 대비해 테헤란로 저지대 구간의 빗물받이 준설 및 덮개 제거 작업을 실시합니다.\n\n작업 시간 중 일부 우측 차로가 일시 통제될 수 있으니 운전자분들은 참고하시기 바랍니다.',
+      source_url: 'https://www.gangnam.go.kr',
+      verification_status: 'checking',
+      verification_note: '현장 통제 시간 세부 확인 중',
       upvotes: 12,
       comments: 3,
       views: 92,
@@ -189,6 +215,9 @@ function seedInitialData(db) {
       summary: '서현역 인근 탄천 수변공원에서 지역 독립서점 15곳이 참여하는 야외 책 축제가 열립니다.',
       content:
         '이번 주 토요일 오전 11시부터 오후 6시까지 탄천 수변공원에서 동네 독립서점들과 함께하는 북페스티벌이 열립니다.\n\n중고 도서 교환 부스와 어린이 그림책 낭독회도 마련되어 있으니 가족 단위 방문을 추천합니다.',
+      source_url: '',
+      verification_status: 'unverified',
+      verification_note: '',
       upvotes: 5,
       comments: 1,
       views: 41,
@@ -202,6 +231,9 @@ function seedInitialData(db) {
       summary: '미리 앱으로 장바구니를 담아두면 퇴근길에 들러 바로 픽업할 수 있는 서비스가 시작되었습니다.',
       content:
         '망원시장 상인회가 지역 주민 편의를 위해 20여 개 점포를 대상으로 당일 픽업 시범 서비스를 시작했습니다.\n\n오후 4시 이전 주문 시 오후 6시~8시 사이에 지정 픽업존에서 대기 없이 수령 가능합니다.',
+      source_url: '',
+      verification_status: 'verified',
+      verification_note: '상인회 공지 확인 완료',
       upvotes: 4,
       comments: 1,
       views: 35,
@@ -212,9 +244,9 @@ function seedInitialData(db) {
   const insertPost = db.prepare(`
     INSERT INTO posts (
       author_id, region_id, category, title, summary, content,
-      source_url, status, published_rewarded, views, upvotes_count,
-      comments_count, base_score, created_at, published_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, '', 'published', 1, ?, ?, ?, ?, ?, ?, ?)
+      source_url, status, published_rewarded, verification_status, verification_note,
+      views, upvotes_count, comments_count, base_score, created_at, published_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'published', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const insertScore = db.prepare(
@@ -227,6 +259,8 @@ function seedInitialData(db) {
       upvotes: p.upvotes,
       otherComments: p.comments,
       views: p.views,
+      hasSource: Boolean(p.source_url),
+      verificationStatus: p.verification_status,
     });
     const res = insertPost.run(
       p.author_id,
@@ -235,6 +269,9 @@ function seedInitialData(db) {
       p.title,
       p.summary,
       p.content,
+      p.source_url,
+      p.verification_status,
+      p.verification_note,
       p.views,
       p.upvotes,
       p.comments,
@@ -263,7 +300,9 @@ export function applyUserScore(db, userId, delta, reason, postId = null) {
  * 특정 게시물의 통계(추천수, 타인 댓글수, 조회수)를 바탕으로 base_score 재계산 및 저장
  */
 export function recalculatePostMetrics(db, postId) {
-  const post = db.prepare('SELECT id, author_id, views FROM posts WHERE id = ?').get(postId);
+  const post = db
+    .prepare('SELECT id, author_id, views, source_url, verification_status FROM posts WHERE id = ?')
+    .get(postId);
   if (!post) return null;
 
   const upvotes = db
@@ -280,6 +319,8 @@ export function recalculatePostMetrics(db, postId) {
     upvotes,
     otherComments,
     views: post.views,
+    hasSource: Boolean(post.source_url && post.source_url.trim()),
+    verificationStatus: post.verification_status || 'unverified',
   });
 
   db.prepare(
