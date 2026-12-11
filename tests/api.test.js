@@ -358,4 +358,23 @@ describe('Local News Board API', () => {
     const writerAfterMisinfo = await api('/api/auth/me', { token: writer.data.token });
     assert.equal(writerAfterMisinfo.data.user.score, 10); // 25 - 15
   });
+
+  it('loads full Korean administrative regions and filters posts by city (광역시/도)', async () => {
+    const meta = await api('/api/regions');
+    assert.equal(meta.status, 200);
+    assert.equal(meta.data.cities.length, 17);
+    assert.ok(meta.data.regions.length >= 220);
+
+    const busanPosts = await api('/api/posts?city=' + encodeURIComponent('부산광역시'));
+    assert.equal(busanPosts.status, 200);
+
+    const seoulPosts = await api('/api/posts?city=' + encodeURIComponent('서울특별시'));
+    assert.equal(seoulPosts.status, 200);
+    assert.ok(seoulPosts.data.posts.length >= 1);
+    assert.ok(seoulPosts.data.posts.every((p) => p.region_name.startsWith('서울특별시')));
+
+    const seoulLeaders = await api('/api/leaderboard?city=' + encodeURIComponent('서울특별시'));
+    assert.equal(seoulLeaders.status, 200);
+    assert.ok(seoulLeaders.data.leaderboard.length >= 1);
+  });
 });

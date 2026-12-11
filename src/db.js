@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from './auth.js';
 import { calculateBaseScore, SCORE_WEIGHTS } from './scoring.js';
+import { KOREA_CITIES, KOREA_REGIONS } from './korea-regions.js';
 
 export const CATEGORIES = [
   { id: 'life', label: '생활/교통' },
@@ -10,18 +11,8 @@ export const CATEGORIES = [
   { id: 'commerce', label: '맛집/상권' },
 ];
 
-export const DEFAULT_REGIONS = [
-  { id: 'seoul-gangnam', city: '서울', district: '강남구', full_name: '서울 강남구' },
-  { id: 'seoul-mapo', city: '서울', district: '마포구', full_name: '서울 마포구' },
-  { id: 'seoul-seocho', city: '서울', district: '서초구', full_name: '서울 서초구' },
-  { id: 'seoul-songpa', city: '서울', district: '송파구', full_name: '서울 송파구' },
-  { id: 'seoul-jongno', city: '서울', district: '종로구', full_name: '서울 종로구' },
-  { id: 'gyeonggi-bundang', city: '경기', district: '성남시 분당구', full_name: '경기 성남시 분당구' },
-  { id: 'gyeonggi-suwon', city: '경기', district: '수원시 영통구', full_name: '경기 수원시 영통구' },
-  { id: 'busan-haeundae', city: '부산', district: '해운대구', full_name: '부산 해운대구' },
-  { id: 'incheon-yeonsu', city: '인천', district: '연수구', full_name: '인천 연수구' },
-  { id: 'jeju-jeju', city: '제주', district: '제주시', full_name: '제주 제주시' },
-];
+export const DEFAULT_REGIONS = KOREA_REGIONS;
+export { KOREA_CITIES };
 
 /**
  * SQLite 데이터베이스 초기화 및 시드 데이터 생성
@@ -145,11 +136,16 @@ export function createDatabase(dbPath = 'localpulse.db', { seedSample = true } =
     db.exec('ALTER TABLE posts ADD COLUMN verification_rewarded INTEGER NOT NULL DEFAULT 0;');
   }
 
-  const insertRegion = db.prepare(
-    'INSERT OR IGNORE INTO regions (id, city, district, full_name) VALUES (?, ?, ?, ?)'
-  );
+  const upsertRegion = db.prepare(`
+    INSERT INTO regions (id, city, district, full_name)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      city = excluded.city,
+      district = excluded.district,
+      full_name = excluded.full_name
+  `);
   for (const r of DEFAULT_REGIONS) {
-    insertRegion.run(r.id, r.city, r.district, r.full_name);
+    upsertRegion.run(r.id, r.city, r.district, r.full_name);
   }
 
   if (seedSample) {

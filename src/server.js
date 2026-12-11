@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CATEGORIES,
+  KOREA_CITIES,
   applyUserScore,
   getTodayPostCount,
   recalculatePostMetrics,
@@ -170,8 +171,9 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
 
       // Regions, Categories, Ranks & Verification metadata
       if (method === 'GET' && pathname === '/api/regions') {
-        const regions = db.prepare('SELECT * FROM regions ORDER BY city, district').all();
+        const regions = db.prepare('SELECT * FROM regions ORDER BY rowid ASC').all();
         return sendJson(res, 200, {
+          cities: KOREA_CITIES,
           regions,
           categories: CATEGORIES,
           ranks: USER_RANKS,
@@ -300,11 +302,15 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
       // Leaderboard
       if (method === 'GET' && pathname === '/api/leaderboard') {
         const regionId = url.searchParams.get('region_id') || '';
+        const city = url.searchParams.get('city') || '';
         const params = [];
         let where = '';
         if (regionId && regionId !== 'all') {
           where = 'WHERE u.region_id = ?';
           params.push(regionId);
+        } else if (city && city !== 'all') {
+          where = 'WHERE r.city = ?';
+          params.push(city);
         }
         const rows = db
           .prepare(
@@ -322,6 +328,7 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
       // List Posts
       if (method === 'GET' && pathname === '/api/posts') {
         const regionId = url.searchParams.get('region_id') || 'all';
+        const city = url.searchParams.get('city') || 'all';
         const category = url.searchParams.get('category') || 'all';
         const sort = url.searchParams.get('sort') || 'hot';
         const query = (url.searchParams.get('q') || '').trim();
@@ -355,6 +362,9 @@ export function createRequestHandler({ db, publicDir = DEFAULT_PUBLIC_DIR } = {}
         if (regionId && regionId !== 'all') {
           conditions.push('p.region_id = ?');
           params.push(regionId);
+        } else if (city && city !== 'all') {
+          conditions.push('r.city = ?');
+          params.push(city);
         }
         if (category && category !== 'all') {
           conditions.push('p.category = ?');
